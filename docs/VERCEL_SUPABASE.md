@@ -29,8 +29,12 @@ Required for the current web app:
 | `CLERK_SECRET_KEY` | Clerk secret key |
 | `NEXT_PUBLIC_CLERK_SIGN_IN_URL` | `/sign-in` |
 | `NEXT_PUBLIC_CLERK_SIGN_UP_URL` | `/sign-up` |
+| `NEXT_PUBLIC_CLERK_SIGN_IN_FALLBACK_REDIRECT_URL` | `/` |
+| `NEXT_PUBLIC_CLERK_SIGN_UP_FALLBACK_REDIRECT_URL` | `/` |
 | `SUPABASE_URL` | Supabase project URL |
 | `SUPABASE_SECRET_KEY` | Supabase server-only secret/service key |
+
+The Next.js 16 app includes `apps/web/proxy.ts` with `clerkMiddleware()` so the `auth()` calls in the compatibility API routes receive Clerk's request context. Keep `/`, `/sign-in`, and `/sign-up` public; the API performs user authentication on each data request.
 
 Also set `CREDENTIAL_ENCRYPTION_KEY` to 64 hexadecimal characters (32 random bytes) before using the Azure credential connection. Add `RESEND_API_KEY` only for email alerts. Do not add `SUPABASE_SECRET_KEY` or cloud secrets with a `NEXT_PUBLIC_` prefix.
 
