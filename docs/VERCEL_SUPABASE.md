@@ -6,13 +6,13 @@ Supabase PostgreSQL is the selected database. Cloud billing records, budgets, re
 
 Import the repository into Vercel as a monorepo project and set:
 
-- Root Directory: `apps/web`, with files outside the root enabled so Vercel can use the root npm workspace and lockfile.
+- Root Directory: `apps/web`, with files outside the root enabled so Vercel can use the root npm workspace and lockfile. The repository-root `vercel.json` also selects the Next.js framework and `apps/web/.next` output if the project is currently rooted at `.`.
 - Framework Preset: Next.js.
 - Build Command: `npm run build` (the app's `apps/web/vercel.json` sets this).
 - Install Command: default npm install; Vercel detects the npm workspace and root lockfile.
 - Node.js: 26.x (the root engine range also permits Node 24 for local development).
 
-`apps/web/vercel.json` sets the Next.js framework and app-root build command. The Next config uses the standard `.next` output, which supports Vercel functions and the Docker `next start` command.
+`vercel.json` and `apps/web/vercel.json` set the Next.js framework and the matching `.next` output path for either Vercel root-directory choice. Do not set the Output Directory to `public`; this is an App Router deployment with server-rendered routes and API handlers.
 
 ## Supabase setup
 
