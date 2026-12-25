@@ -19,6 +19,10 @@ export default function RootLayout({ children }) {
       </head>
       <body className={inter.className}>
         <ClerkProvider
+          signInUrl="/sign-in"
+          signUpUrl="/sign-up"
+          signInForceRedirectUrl="/dashboard"
+          signUpForceRedirectUrl="/dashboard"
           appearance={{
             unoptimized: false, variables: { colorPrimary: '#8b5cf6', colorBackground: '#0a0a0a', colorText: '#fafafa' },
           }}

@@ -6,13 +6,13 @@ Supabase PostgreSQL is the selected database. Cloud billing records, budgets, re
 
 Import the repository into Vercel as a monorepo project and set:
 
-- Root Directory: `apps/web`, with files outside the root enabled so Vercel can use the root npm workspace and lockfile.
+- Root Directory: `apps/web`, with files outside the root enabled so Vercel can use the root npm workspace and lockfile. The repository-root `vercel.json` also selects the Next.js framework and `apps/web/.next` output if the project is currently rooted at `.`.
 - Framework Preset: Next.js.
 - Build Command: `npm run build` (the app's `apps/web/vercel.json` sets this).
 - Install Command: default npm install; Vercel detects the npm workspace and root lockfile.
 - Node.js: 26.x (the root engine range also permits Node 24 for local development).
 
-`apps/web/vercel.json` sets the Next.js framework and app-root build command. The Next config uses the standard `.next` output, which supports Vercel functions and the Docker `next start` command.
+`vercel.json` and `apps/web/vercel.json` set the Next.js framework and the matching `.next` output path for either Vercel root-directory choice. Do not set the Output Directory to `public`; this is an App Router deployment with server-rendered routes and API handlers.
 
 ## Supabase setup
 
@@ -29,12 +29,14 @@ Required for the current web app:
 | `CLERK_SECRET_KEY` | Clerk secret key |
 | `NEXT_PUBLIC_CLERK_SIGN_IN_URL` | `/sign-in` |
 | `NEXT_PUBLIC_CLERK_SIGN_UP_URL` | `/sign-up` |
-| `NEXT_PUBLIC_CLERK_SIGN_IN_FALLBACK_REDIRECT_URL` | `/` |
-| `NEXT_PUBLIC_CLERK_SIGN_UP_FALLBACK_REDIRECT_URL` | `/` |
+| `NEXT_PUBLIC_CLERK_SIGN_IN_FALLBACK_REDIRECT_URL` | `/dashboard` |
+| `NEXT_PUBLIC_CLERK_SIGN_UP_FALLBACK_REDIRECT_URL` | `/dashboard` |
 | `SUPABASE_URL` | Supabase project URL |
 | `SUPABASE_SECRET_KEY` | Supabase server-only secret/service key |
 
 The Next.js 16 app includes `apps/web/proxy.ts` with `clerkMiddleware()` so the `auth()` calls in the compatibility API routes receive Clerk's request context. Keep `/`, `/sign-in`, and `/sign-up` public; the API performs user authentication on each data request.
+
+Both sign-in and sign-up are forced to `/dashboard` after authentication. That route verifies the Clerk session before rendering the existing dashboard. The Clerk prebuilt components use the sign-in methods enabled in the Clerk instance. Email authentication can remain the default; phone OTP is optional and should only be offered when phone sign-in/sign-up is enabled in Clerk Dashboard under **User & authentication → Phone**. Do not make a phone number a required signup field if email-only signup should remain available.
 
 Also set `CREDENTIAL_ENCRYPTION_KEY` to 64 hexadecimal characters (32 random bytes) before using the Azure credential connection. Add `RESEND_API_KEY` only for email alerts. Do not add `SUPABASE_SECRET_KEY` or cloud secrets with a `NEXT_PUBLIC_` prefix.
 
