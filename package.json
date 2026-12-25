@@ -5,6 +5,7 @@
   "engines": { "node": ">=24 <27" },
   "workspaces": ["apps/*", "packages/*"],
   "scripts": {
+    "prebuild": "npm run db:generate",
     "build": "npm run build --workspaces --if-present",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test:engine": "npm run test --workspace @cloud-cost-pulse/finops-engine",
