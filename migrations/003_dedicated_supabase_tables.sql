@@ -2,6 +2,29 @@
 -- `payload` preserves the app's complete document while the table name,
 -- tenant_id, record_id, and timestamps make each domain easy to inspect.
 
+-- Migration 001 created several tables with these same names using the older
+-- relational schema (id instead of record_id/payload). Preserve those tables
+-- under legacy_v3_* names before creating the app's document-backed tables.
+-- Without this step, CREATE TABLE IF NOT EXISTS silently keeps the old shape
+-- and the backfill/upsert statements below fail.
+DO $$
+DECLARE
+  legacy_table TEXT;
+BEGIN
+  FOREACH legacy_table IN ARRAY ARRAY['budgets','recommendations','reports','notifications','audit_logs'] LOOP
+    IF to_regclass(format('public.%I', legacy_table)) IS NOT NULL
+       AND NOT EXISTS (
+         SELECT 1 FROM information_schema.columns c
+         WHERE c.table_schema = 'public' AND c.table_name = legacy_table AND c.column_name = 'record_id'
+       ) THEN
+      IF to_regclass(format('public.legacy_v3_%I', legacy_table)) IS NOT NULL THEN
+        RAISE EXCEPTION 'Cannot preserve public.%: public.legacy_v3_% already exists', legacy_table, legacy_table;
+      END IF;
+      EXECUTE format('ALTER TABLE public.%I RENAME TO %I', legacy_table, 'legacy_v3_' || legacy_table);
+    END IF;
+  END LOOP;
+END $$;
+
 CREATE TABLE IF NOT EXISTS public.user_identities (
   record_id TEXT PRIMARY KEY, tenant_id TEXT, email TEXT, full_name TEXT,
   role TEXT, last_seen_at TIMESTAMPTZ, payload JSONB NOT NULL DEFAULT '{}',

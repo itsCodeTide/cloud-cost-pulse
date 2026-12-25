@@ -17,8 +17,6 @@ const client = createClient(url, secretKey, {
 // invalidate it immediately after writes. This removes a large amount of
 // redundant Supabase round-trips without making saved data stale.
 const collectionCache = globalThis.__ccp_supabase_collection_cache || (globalThis.__ccp_supabase_collection_cache = new Map())
-const fallbackState = globalThis.__ccp_supabase_fallback || (globalThis.__ccp_supabase_fallback = { collections: {} })
-let useMemoryFallback = false
 
 const STORAGE_TABLES = {
   users: 'user_identities', tenants: 'workspaces', resources: 'cloud_resources',
@@ -98,29 +96,7 @@ function applyUpdate(row, update) {
   return next
 }
 
-function fallbackRows(name) { return fallbackState.collections[name] || (fallbackState.collections[name] = []) }
-function fallbackCollection(name) {
-  const rows = fallbackRows(name)
-  const write = (doc) => { const next = clone(doc); next._id = next._id || next.id || `${name}:${crypto.randomUUID()}`; const i = rows.findIndex((r) => r._id === next._id || (next.id && r.id === next.id)); if (i >= 0) rows[i] = next; else rows.push(next); return next }
-  const findRows = (query = {}) => rows.filter((row) => matches(row, query))
-  return {
-    async findOne(query = {}, options = {}) { let found = findRows(query); if (options.sort) found.sort(makeSort(options.sort)); return clone(found[0] || null) },
-    async countDocuments(query = {}) { return findRows(query).length },
-    async distinct(field, query = {}) { return [...new Set(findRows(query).map((r) => r[field]).filter((v) => v != null))] },
-    async insertOne(doc) { const saved = write(doc); return { insertedId: saved._id } },
-    async insertMany(docs) { for (const doc of docs || []) write(doc); return { insertedCount: docs?.length || 0 } },
-    async deleteOne(query = {}) { const i = rows.findIndex((r) => matches(r, query)); if (i < 0) return { deletedCount: 0 }; rows.splice(i, 1); return { deletedCount: 1 } },
-    async deleteMany(query = {}) { const before = rows.length; const keep = rows.filter((r) => !matches(r, query)); rows.length = 0; rows.push(...keep); return { deletedCount: before - rows.length } },
-    async updateOne(filter, update, options = {}) { const current = findRows(filter)[0]; if (current) { write(applyUpdate(current, update)); return { matchedCount: 1, modifiedCount: 1 } } if (!options.upsert) return { matchedCount: 0, modifiedCount: 0 }; const created = applyUpdate({ ...filter }, update); const saved = write(created); return { matchedCount: 0, modifiedCount: 1, upsertedId: saved._id } },
-    async updateMany(filter, update) { const found = findRows(filter); found.forEach((row) => write(applyUpdate(row, update))); return { matchedCount: found.length, modifiedCount: found.length } },
-    async createIndex() { return true },
-    find(query = {}) { let found = findRows(query); const cursor = { sort(spec = {}) { found.sort(makeSort(spec)); return this }, skip(n = 0) { found = found.slice(Math.max(0, Number(n) || 0)); return this }, limit(n = 0) { if (n) found = found.slice(0, Number(n)); return this }, async toArray() { return clone(found) } }; return cursor },
-  }
-}
-const fallbackDb = { collection: fallbackCollection }
-
 async function readCollection(name) {
-  if (useMemoryFallback) return fallbackRows(name).map(clone)
   const cached = collectionCache.get(name)
   if (cached && cached.expiresAt > Date.now()) return clone(await cached.promise)
 
@@ -133,9 +109,7 @@ async function readCollection(name) {
         // Keep older installations working until migration 003 is applied.
         return client.from('app_data').select('doc_id,data').eq('collection', name).then((legacy) => {
           if (legacy.error) {
-            useMemoryFallback = true
-            console.warn('Dedicated Supabase table is unavailable; using temporary demo storage. Apply migrations/003_dedicated_supabase_tables.sql for persistence.')
-            return fallbackRows(name).map(clone)
+            throw new Error(`Supabase persistent storage is unavailable for ${name}: ${legacy.error?.message || 'legacy table query failed'}`)
           }
           return (legacy.data || []).map((row) => ({ ...row.data, _id: row.data?._id || row.doc_id }))
         })
@@ -158,12 +132,6 @@ function invalidateCollection(name) { collectionCache.delete(name) }
 async function writeDocument(name, doc) {
   const normalized = clone(doc)
   const docId = String(normalized._id || normalized.id || `${name}:${normalized.tenantId || crypto.randomUUID()}`)
-  if (useMemoryFallback) {
-    const saved = fallbackDb.collection(name)
-    await saved.deleteOne({ _id: normalized._id || docId })
-    await saved.insertOne({ ...normalized, _id: normalized._id || docId })
-    return { ...normalized, _id: normalized._id || docId }
-  }
   normalized._id = normalized._id || docId
   const table = storageTable(name)
   const row = { record_id: docId, tenant_id: normalized.tenantId || null, payload: normalized, created_at: normalized.created_at || new Date().toISOString(), updated_at: new Date().toISOString() }
@@ -189,10 +157,7 @@ async function writeDocument(name, doc) {
     if (error.code === 'PGRST205') {
       const legacy = await client.from('app_data').upsert({ collection: name, doc_id: docId, tenant_id: normalized.tenantId || null, data: normalized, updated_at: new Date().toISOString() }, { onConflict: 'collection,doc_id' })
       if (!legacy.error) return normalized
-      useMemoryFallback = true
-      const saved = fallbackDb.collection(name)
-      await saved.insertOne({ ...normalized, _id: normalized._id || docId })
-      return { ...normalized, _id: normalized._id || docId }
+      throw new Error(`Supabase persistent write failed for ${name}: ${legacy.error?.message || error.message}`)
     }
     throw error
   }
@@ -211,8 +176,8 @@ function collection(name) {
     async distinct(field, query = {}) { return [...new Set((await readCollection(name)).filter((row) => matches(row, query)).map((row) => row[field]).filter((v) => v != null))] },
     async insertOne(doc) { const saved = await writeDocument(name, doc); return { insertedId: saved._id } },
     async insertMany(docs) { for (const doc of docs || []) await writeDocument(name, doc); return { insertedCount: docs?.length || 0 } },
-    async deleteOne(query = {}) { if (useMemoryFallback) return fallbackDb.collection(name).deleteOne(query); const row = (await readCollection(name)).find((item) => matches(item, query)); if (!row) return { deletedCount: 0 }; const table = storageTable(name); let request = client.from(table).delete().eq('record_id', String(row._id)); if (table === AUXILIARY_TABLE) request = request.eq('collection', name); const { error } = await request; if (error) throw error; invalidateCollection(name); return { deletedCount: 1 } },
-    async deleteMany(query = {}) { if (useMemoryFallback) return fallbackDb.collection(name).deleteMany(query); const rows = (await readCollection(name)).filter((row) => matches(row, query)); const table = storageTable(name); for (const row of rows) { let request = client.from(table).delete().eq('record_id', String(row._id)); if (table === AUXILIARY_TABLE) request = request.eq('collection', name); const { error } = await request; if (error) throw error } if (rows.length) invalidateCollection(name); return { deletedCount: rows.length } },
+    async deleteOne(query = {}) { const row = (await readCollection(name)).find((item) => matches(item, query)); if (!row) return { deletedCount: 0 }; const table = storageTable(name); let request = client.from(table).delete().eq('record_id', String(row._id)); if (table === AUXILIARY_TABLE) request = request.eq('collection', name); const { error } = await request; if (error) throw error; invalidateCollection(name); return { deletedCount: 1 } },
+    async deleteMany(query = {}) { const rows = (await readCollection(name)).filter((row) => matches(row, query)); const table = storageTable(name); for (const row of rows) { let request = client.from(table).delete().eq('record_id', String(row._id)); if (table === AUXILIARY_TABLE) request = request.eq('collection', name); const { error } = await request; if (error) throw error } if (rows.length) invalidateCollection(name); return { deletedCount: rows.length } },
     async updateOne(filter, update, options = {}) { const current = (await readCollection(name)).find((row) => matches(row, filter)); if (current) { await writeDocument(name, applyUpdate(current, update)); return { matchedCount: 1, modifiedCount: 1 } } if (!options.upsert) return { matchedCount: 0, modifiedCount: 0 }; const created = applyUpdate({ ...filter }, update); await writeDocument(name, created); return { matchedCount: 0, modifiedCount: 1, upsertedId: created._id || created.id } },
     async updateMany(filter, update) { const rows = (await readCollection(name)).filter((row) => matches(row, filter)); for (const row of rows) await writeDocument(name, applyUpdate(row, update)); return { matchedCount: rows.length, modifiedCount: rows.length } },
     async createIndex() { return true },

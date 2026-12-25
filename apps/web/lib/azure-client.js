@@ -131,19 +131,19 @@ async function fetchArmResourceList(config, token) {
  */
 function mapAzureResourceToFinOpsSchema(raw) {
   const typeMap = {
-    'microsoft.compute/virtualmachines': { name: 'Azure Virtual Machine', base: 4500 },
-    'microsoft.storage/storageaccounts': { name: 'Azure Storage', base: 2800 },
-    'microsoft.sql/servers/databases': { name: 'Azure SQL Database', base: 3200 },
-    'microsoft.web/sites': { name: 'Azure App Service', base: 1900 },
-    'microsoft.containerservice/managedclusters': { name: 'Azure Kubernetes Service', base: 5200 },
-    'microsoft.cognitiveservices/accounts': { name: 'Azure AI Services', base: 1800 },
-    'microsoft.keyvault/vaults': { name: 'Azure Key Vault', base: 450 },
-    'microsoft.network/loadbalancers': { name: 'Azure Load Balancer', base: 1200 },
-    'microsoft.network/applicationgateways': { name: 'Azure Application Gateway', base: 3100 },
+    'microsoft.compute/virtualmachines': 'Azure Virtual Machine',
+    'microsoft.storage/storageaccounts': 'Azure Storage',
+    'microsoft.sql/servers/databases': 'Azure SQL Database',
+    'microsoft.web/sites': 'Azure App Service',
+    'microsoft.containerservice/managedclusters': 'Azure Kubernetes Service',
+    'microsoft.cognitiveservices/accounts': 'Azure AI Services',
+    'microsoft.keyvault/vaults': 'Azure Key Vault',
+    'microsoft.network/loadbalancers': 'Azure Load Balancer',
+    'microsoft.network/applicationgateways': 'Azure Application Gateway',
   }
 
   const rawType = String(raw.type || '').toLowerCase()
-  const meta = typeMap[rawType] || { name: raw.type ? raw.type.split('/')[1] || 'Azure Resource' : 'Azure Resource', base: 1500 }
+  const serviceName = typeMap[rawType] || (raw.type ? raw.type.split('/')[1] || 'Azure Resource' : 'Azure Resource')
   const tags = raw.tags || {}
 
   // Determine status (Active / Idle / Inactive)
@@ -159,11 +159,11 @@ function mapAzureResourceToFinOpsSchema(raw) {
     id: raw.id || uuidv4(),
     azure_resource_id: raw.id,
     resource_name: raw.name || 'azure-resource',
-    service_type: meta.name,
+    service_type: serviceName,
     region: formatAzureRegion(raw.location || 'Central India'),
     resource_group: raw.resourceGroup || 'rg-production',
     status,
-    monthly_cost: meta.base,
+    monthly_cost: null,
     owner: tags.owner || tags.Owner || tags.createdBy || 'platform-team',
     environment: tags.environment || tags.Environment || 'production',
     cost_center: tags.costCenter || tags.CostCenter || 'engineering',
@@ -219,50 +219,22 @@ export async function fetchAzureCostManagementData(config) {
   })
 
   if (!res.ok) {
-    return generateAzureFallbackBillingData(config)
+    const error = new Error(`Azure Cost Management query failed (HTTP ${res.status})`)
+    error.status = res.status
+    throw error
   }
 
   const data = await res.json()
+  const columns = data.properties?.columns || []
   const rows = data.properties?.rows || []
-  return rows.map((r) => ({
-    cost: Number(r[0] || 0),
-    usageDate: r[1],
-    serviceName: r[2] || 'Azure Service',
-    resourceGroup: r[3] || 'rg-production',
-    currency: data.properties?.columns?.find((c) => c.name === 'Currency')?.value || 'USD',
+  const index = Object.fromEntries(columns.map((column, i) => [column.name, i]))
+  return rows.map((row) => ({
+    cost: Number(row[index.Cost] ?? row[index.PreTaxCost] ?? 0),
+    usageDate: row[index.UsageDate] ?? null,
+    serviceName: row[index.ServiceName] ?? 'Unknown Azure service',
+    resourceGroup: row[index.ResourceGroup] ?? null,
+    currency: row[index.Currency] ?? 'USD',
   }))
-}
-
-/**
- * Generate Realistic Azure Billing Structure when Azure API subscription has zero billing history
- */
-function generateAzureFallbackBillingData(config) {
-  const now = new Date()
-  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
-  const services = ['Azure Virtual Machine', 'Azure Storage', 'Azure SQL Database', 'Azure App Service', 'Azure Kubernetes Service']
-  const items = []
-
-  for (let m = 5; m >= 0; m--) {
-    const d = new Date(now.getFullYear(), now.getMonth() - m, 1)
-    const monthLabel = `${months[d.getMonth()]} ${d.getFullYear()}`
-    const monthIndex = d.getFullYear() * 12 + d.getMonth()
-
-    for (const svc of services) {
-      items.push({
-        id: uuidv4(),
-        tenantId: config.tenantId,
-        source: 'azure',
-        month: monthLabel,
-        month_index: monthIndex,
-        service: svc,
-        service_key: svc.toLowerCase().replace(/[^a-z0-9]+/g, '_'),
-        cost: Math.round(15000 + Math.random() * 8000),
-        created_at: new Date(),
-      })
-    }
-  }
-
-  return items
 }
 
 /**

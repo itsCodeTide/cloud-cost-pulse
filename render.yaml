@@ -1,27 +1,28 @@
-services:
+﻿services:
   - type: web
-    name: cloud-cost-pulse
-    runtime: node
-    plan: free
-    branch: master
-    buildCommand: npm ci && npm run build
-    startCommand: npm run start
-    healthCheckPath: /
-    autoDeploy: true
+    name: cloud-cost-pulse-api
+    runtime: docker
+    dockerfilePath: ./infrastructure/docker/api.Dockerfile
+    plan: starter
+    healthCheckPath: /api/v1/health/live
     envVars:
-      - key: NODE_VERSION
-        value: 20
-      - key: NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY
+      - key: API_PORT
+        value: 4000
+      - key: DATABASE_URL
         sync: false
-      - key: CLERK_SECRET_KEY
+      - key: DIRECT_DATABASE_URL
         sync: false
-      - key: SUPABASE_URL
+      - key: CLERK_JWKS_URL
         sync: false
-      - key: SUPABASE_PUBLISHABLE_KEY
+      - key: CLERK_ISSUER
         sync: false
-      - key: SUPABASE_SECRET_KEY
+      - key: CORS_ORIGINS
         sync: false
-      - key: SUPABASE_JWKS_URL
-        sync: false
-      - key: CREDENTIAL_ENCRYPTION_KEY
+  - type: worker
+    name: cloud-cost-pulse-worker
+    runtime: docker
+    dockerfilePath: ./infrastructure/docker/worker.Dockerfile
+    plan: starter
+    envVars:
+      - key: REDIS_URL
         sync: false

@@ -6,8 +6,8 @@
 
 import fs from 'fs'
 import path from 'path'
-import { validateAndParseImportData, parseCSVText } from '../lib/import-parser.js'
-import { generateCSVReport, generatePDFReport } from '../lib/report-exporter.js'
+import { validateAndParseImportData, parseCSVText } from '../apps/web/lib/import-parser.js'
+import { generateCSVReport, generatePDFReport } from '../apps/web/lib/report-exporter.js'
 
 function assert(condition, message) {
   if (!condition) {

@@ -1,5 +1,4 @@
 import { NextResponse } from 'next/server'
-import { MongoClient } from 'mongodb'
 import { v4 as uuidv4 } from 'uuid'
 import { auth } from '@clerk/nextjs/server'
 import { encryptSecret, decryptSecret } from '@/lib/secret'
@@ -13,13 +12,11 @@ import { broadcastDashboardUpdate } from '../stream/route.js'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
+export const maxDuration = 30
 
-const MONGO_URL = process.env.MONGO_URL
-const DB_NAME = process.env.DB_NAME || 'cloud_cost_pulse'
 const SUPABASE_URL = process.env.SUPABASE_URL
 const SUPABASE_SECRET_KEY = process.env.SUPABASE_SECRET_KEY
 
-const memoryDbState = globalThis.__cloud_cost_pulse_memory_db || (globalThis.__cloud_cost_pulse_memory_db = { collections: {} })
 
 // ---- Fast in-memory response cache (5s TTL) to eliminate redundant DB hits ----
 const _cache = globalThis.__ccp_cache || (globalThis.__ccp_cache = new Map())
@@ -38,236 +35,16 @@ function cacheClear(tenantId) {
 const _seeded = globalThis.__ccp_seeded || (globalThis.__ccp_seeded = new Set())
 const _identitySynced = globalThis.__ccp_identity_synced || (globalThis.__ccp_identity_synced = new Set())
 
-function cloneValue(value) {
-  if (value === undefined) return undefined
-  return JSON.parse(JSON.stringify(value))
-}
-
-function compareValues(a, b) {
-  if (a instanceof Date || b instanceof Date) return new Date(a).getTime() - new Date(b).getTime()
-  if (typeof a === 'number' && typeof b === 'number') return a - b
-  if (typeof a === 'string' && typeof b === 'string') return a.localeCompare(b)
-  return String(a ?? '').localeCompare(String(b ?? ''))
-}
-
-function valueMatchesQuery(rowValue, queryValue) {
-  if (queryValue === undefined || queryValue === null) {
-    return rowValue === queryValue
-  }
-
-  if (Array.isArray(queryValue)) {
-    return queryValue.includes(rowValue)
-  }
-
-  if (queryValue instanceof RegExp) {
-    return queryValue.test(String(rowValue ?? ''))
-  }
-
-  if (queryValue && typeof queryValue === 'object' && !Array.isArray(queryValue)) {
-    if ('$in' in queryValue) return queryValue.$in.includes(rowValue)
-    if ('$ne' in queryValue) return rowValue !== queryValue.$ne
-    if ('$gt' in queryValue) return rowValue > queryValue.$gt
-    if ('$gte' in queryValue) return rowValue >= queryValue.$gte
-    if ('$lt' in queryValue) return rowValue < queryValue.$lt
-    if ('$lte' in queryValue) return rowValue <= queryValue.$lte
-    if ('$exists' in queryValue) {
-      const exists = rowValue !== undefined && rowValue !== null
-      return queryValue.$exists ? exists : !exists
-    }
-    return false
-  }
-
-  return rowValue === queryValue
-}
-
-function rowMatchesQuery(row, query) {
-  if (!query || Object.keys(query).length === 0) return true
-
-  if (query.$or) {
-    return query.$or.some((part) => rowMatchesQuery(row, part))
-  }
-
-  if (query.$and) {
-    return query.$and.every((part) => rowMatchesQuery(row, part))
-  }
-
-  for (const [key, expected] of Object.entries(query)) {
-    if (key === '$or' || key === '$and') continue
-    const rowValue = row[key]
-    if (expected && typeof expected === 'object' && !Array.isArray(expected) && ('$in' in expected || '$ne' in expected || '$gt' in expected || '$gte' in expected || '$lt' in expected || '$lte' in expected || '$exists' in expected)) {
-      if (!valueMatchesQuery(rowValue, expected)) return false
-      continue
-    }
-
-    if (!valueMatchesQuery(rowValue, expected)) return false
-  }
-
-  return true
-}
-
-function applyMemoryUpdate(doc, update) {
-  const next = cloneValue(doc)
-  if (!update || typeof update !== 'object') return next
-
-  if (update.$set) Object.assign(next, cloneValue(update.$set))
-  if (update.$setOnInsert) Object.assign(next, cloneValue(update.$setOnInsert))
-  if (update.$inc) {
-    for (const [key, delta] of Object.entries(update.$inc)) {
-      next[key] = (Number(next[key]) || 0) + Number(delta)
-    }
-  }
-  if (update.$unset) {
-    for (const key of Object.keys(update.$unset)) delete next[key]
-  }
-  return next
-}
-
-function createMemoryDb() {
-  const db = {
-    collection(name) {
-      const rows = memoryDbState.collections[name] || (memoryDbState.collections[name] = [])
-
-      const collection = {
-        async findOne(query = {}) {
-          const match = rows.find((row) => rowMatchesQuery(row, query))
-          return match ? cloneValue(match) : null
-        },
-        async countDocuments(query = {}) {
-          return rows.filter((row) => rowMatchesQuery(row, query)).length
-        },
-        async distinct(field, query = {}) {
-          return [...new Set(rows.filter((row) => rowMatchesQuery(row, query)).map((row) => row[field]).filter((value) => value !== undefined && value !== null))]
-        },
-        async deleteMany(query = {}) {
-          const before = rows.length
-          const remaining = rows.filter((row) => !rowMatchesQuery(row, query))
-          rows.length = 0
-          rows.push(...remaining)
-          return { deletedCount: before - rows.length }
-        },
-        async deleteOne(query = {}) {
-          const idx = rows.findIndex((row) => rowMatchesQuery(row, query))
-          if (idx === -1) return { deletedCount: 0 }
-          rows.splice(idx, 1)
-          return { deletedCount: 1 }
-        },
-        async insertOne(doc) {
-          const next = cloneValue(doc)
-          if (!next._id) next._id = next.id || `${name}-${Date.now()}-${Math.random().toString(16).slice(2)}`
-          rows.push(next)
-          return { insertedId: next._id }
-        },
-        async insertMany(docs) {
-          const inserted = []
-          for (const doc of docs || []) {
-            const next = cloneValue(doc)
-            if (!next._id) next._id = next.id || `${name}-${Date.now()}-${Math.random().toString(16).slice(2)}`
-            rows.push(next)
-            inserted.push(next)
-          }
-          return { insertedCount: inserted.length }
-        },
-        async updateOne(filter, update, options = {}) {
-          const idx = rows.findIndex((row) => rowMatchesQuery(row, filter))
-          if (idx === -1) {
-            if (options.upsert) {
-              const newDoc = applyMemoryUpdate({ ...(filter && typeof filter === 'object' && !Array.isArray(filter) ? filter : {}) }, update)
-              if (!newDoc._id) newDoc._id = newDoc.id || `${name}-${Date.now()}-${Math.random().toString(16).slice(2)}`
-              rows.push(newDoc)
-              return { matchedCount: 0, modifiedCount: 1, upsertedId: newDoc._id }
-            }
-            return { matchedCount: 0, modifiedCount: 0 }
-          }
-          const next = applyMemoryUpdate(rows[idx], update)
-          rows[idx] = next
-          return { matchedCount: 1, modifiedCount: 1 }
-        },
-        async updateMany(filter, update) {
-          let matched = 0
-          for (let i = 0; i < rows.length; i++) {
-            if (rowMatchesQuery(rows[i], filter)) {
-              rows[i] = applyMemoryUpdate(rows[i], update)
-              matched++
-            }
-          }
-          return { matchedCount: matched, modifiedCount: matched }
-        },
-        async createIndex() {
-          return true
-        },
-        find(query = {}) {
-          const matches = rows.filter((row) => rowMatchesQuery(row, query))
-          const cursor = {
-            rows: matches,
-            sort(spec = {}) {
-              this.rows.sort((a, b) => {
-                for (const [key, direction] of Object.entries(spec)) {
-                  const result = compareValues(a[key], b[key]) * (direction === -1 ? -1 : 1)
-                  if (result !== 0) return result
-                }
-                return 0
-              })
-              return this
-            },
-            skip(count = 0) {
-              this.rows = this.rows.slice(Math.max(0, Number(count) || 0))
-              return this
-            },
-            limit(count = 0) {
-              const cap = Math.max(0, Number(count) || 0)
-              if (cap) this.rows = this.rows.slice(0, cap)
-              return this
-            },
-            async toArray() {
-              return cloneValue(this.rows)
-            },
-          }
-          return cursor
-        },
-      }
-
-      return collection
-    },
-  }
-
-  return db
-}
-
-let cachedClient = null
-let cachedMemoryDb = null
 let cachedSupabaseDb = null
-let indexesReady = false
 async function getDb() {
-  if (SUPABASE_URL && SUPABASE_SECRET_KEY) {
-    if (!cachedSupabaseDb) {
-      const { createSupabaseDb } = await import('@/lib/supabase-db')
-      cachedSupabaseDb = createSupabaseDb()
-    }
-    return cachedSupabaseDb
+  if (!SUPABASE_URL || !SUPABASE_SECRET_KEY) {
+    throw new Error('Persistent PostgreSQL storage is not configured. Set SUPABASE_URL and SUPABASE_SECRET_KEY; the API will not use MongoDB or process memory.')
   }
-
-  if (!MONGO_URL) {
-    if (!cachedMemoryDb) cachedMemoryDb = createMemoryDb()
-    return cachedMemoryDb
+  if (!cachedSupabaseDb) {
+    const { createSupabaseDb } = await import('@/lib/supabase-db')
+    cachedSupabaseDb = createSupabaseDb()
   }
-
-  if (!cachedClient) {
-    cachedClient = new MongoClient(MONGO_URL, { maxPoolSize: 10 })
-    await cachedClient.connect()
-  }
-  const db = cachedClient.db(DB_NAME)
-  if (!indexesReady) {
-    indexesReady = true
-    Promise.all([
-      db.collection('resources').createIndex({ tenantId: 1, status: 1 }),
-      db.collection('resources').createIndex({ tenantId: 1, created_at: -1 }),
-      db.collection('cost_history').createIndex({ tenantId: 1, month_index: 1 }),
-      db.collection('notifications').createIndex({ tenantId: 1, created_at: -1 }),
-      db.collection('audit_logs').createIndex({ tenantId: 1, created_at: -1 }),
-      db.collection('reports').createIndex({ tenantId: 1, created_at: -1 }),
-    ]).catch((e) => console.error('index error', e.message))
-  }
-  return db
+  return cachedSupabaseDb
 }
 
 // ---------------------------------------------------------------- constants
@@ -301,9 +78,7 @@ function fmtMoney(n, currency = 'INR') {
 async function requireAuth() {
   try {
     const { userId, orgId, sessionClaims } = await auth()
-    if (!userId) {
-      return { userId: 'demo_user', tenantId: 'demo_tenant', isOrg: false }
-    }
+    if (!userId) return { error: ok({ error: 'Authentication required' }, 401) }
     return {
       userId,
       tenantId: orgId || userId,
@@ -314,13 +89,13 @@ async function requireAuth() {
       },
     }
   } catch (e) {
-    return { userId: 'demo_user', tenantId: 'demo_tenant', isOrg: false }
+    return { error: ok({ error: 'Authentication unavailable' }, 401) }
   }
 }
 
 async function resolveWorkspace(db, request, authRes) {
   const requestedId = request.headers.get('x-workspace-id') || request.cookies.get('ccp_workspace_id')?.value
-  if (!requestedId || requestedId === authRes.tenantId || authRes.userId === 'demo_user') return authRes
+  if (!requestedId || requestedId === authRes.tenantId) return authRes
   const workspace = await getOwnedWorkspace(db, requestedId, authRes.userId)
   return workspace ? { ...authRes, tenantId: requestedId, isOrg: false } : authRes
 }
@@ -340,7 +115,7 @@ async function getOwnedWorkspace(db, workspaceId, userId) {
 // Keep a Supabase-editable copy of workspace and user identity alongside all
 // cloud-cost records. The sync is once per process/workspace, not per request.
 async function syncWorkspaceIdentity(db, { userId, tenantId, isOrg, profile = {} }) {
-  if (!userId || userId === 'demo_user') return
+  if (!userId) return
   const key = `${tenantId}:${userId}`
   if (_identitySynced.has(key)) return
   await db.collection('tenants').updateOne(

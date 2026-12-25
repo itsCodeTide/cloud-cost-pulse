@@ -29,6 +29,7 @@ next-env.d.ts
 /build
 dist/
 dist
+packages/database/generated/
 
 # Environment files (comprehensive coverage)
 *token.json*
@@ -84,3 +85,6 @@ memory/test_credentials.md
 android-sdk/node_modules/@next/swc-linux-arm64-gnu/next-swc.linux-arm64-gnu.node
 node_modules/@next/swc-linux-arm64-musl/next-swc.linux-arm64-musl.node
 node_modules/@next/swc-linux-arm64-gnu/next-swc.linux-arm64-gnu.node
+
+# Next.js build output in workspace apps
+**/.next/

@@ -1,0 +1,209 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../generated/client"
+  moduleFormat = "cjs"
+}
+
+datasource db {
+  provider  = "postgresql"
+}
+
+model User {
+  id        String   @id @default(uuid()) @db.Uuid
+  clerkId   String   @unique
+  email     String?
+  name      String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  members   WorkspaceMember[]
+}
+
+model Workspace {
+  id          String   @id @default(uuid()) @db.Uuid
+  clerkOrgId  String?  @unique
+  name        String
+  isDemo      Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  members     WorkspaceMember[]
+  accounts    CloudAccount[]
+  records     CostRecord[]
+  budgets     Budget[]
+  @@index([createdAt])
+}
+
+model WorkspaceMember {
+  workspaceId String @db.Uuid
+  userId      String @db.Uuid
+  role        String
+  createdAt   DateTime @default(now())
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user        User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  @@id([workspaceId, userId])
+  @@index([userId])
+}
+
+model CloudAccount {
+  id String @id @default(uuid()) @db.Uuid
+  workspaceId String @db.Uuid
+  provider String
+  externalId String
+  displayName String?
+  createdAt DateTime @default(now())
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  connections CloudConnection[]
+  costRecords CostRecord[]
+  resources CloudResource[]
+  @@unique([workspaceId, provider, externalId])
+  @@index([workspaceId, provider])
+}
+
+model CloudConnection {
+  id String @id @default(uuid()) @db.Uuid
+  workspaceId String @db.Uuid
+  accountId String @db.Uuid
+  provider String
+  encryptedCredentials Json
+  status String @default("PENDING")
+  lastValidatedAt DateTime?
+  lastSyncedAt DateTime?
+  lastError String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  account CloudAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  @@index([workspaceId, provider, status])
+}
+
+model IngestionJob {
+  id String @id @default(uuid()) @db.Uuid
+  workspaceId String @db.Uuid
+  provider String
+  status String @default("QUEUED")
+  fileName String?
+  recordsRead Int @default(0)
+  recordsImported Int @default(0)
+  duplicates Int @default(0)
+  rejected Int @default(0)
+  errorDetails Json?
+  startedAt DateTime?
+  completedAt DateTime?
+  createdAt DateTime @default(now())
+  @@index([workspaceId, createdAt])
+  @@index([status, createdAt])
+}
+
+model CostRecord {
+  id String @id @default(uuid()) @db.Uuid
+  workspaceId String @db.Uuid
+  accountId String? @db.Uuid
+  provider String
+  sourceRecordId String
+  billingPeriodStart DateTime @db.Date
+  billingPeriodEnd DateTime @db.Date
+  chargePeriodStart DateTime?
+  chargePeriodEnd DateTime?
+  billingCurrency String @db.Char(3)
+  pricingCurrency String? @db.Char(3)
+  providerName String?
+  publisherName String?
+  serviceName String?
+  serviceCategory String?
+  serviceSubcategory String?
+  resourceId String?
+  resourceName String?
+  regionId String?
+  regionName String?
+  availabilityZone String?
+  consumedQuantity Decimal? @db.Decimal(24, 8)
+  consumedUnit String?
+  billedCost Decimal @db.Decimal(24, 8)
+  effectiveCost Decimal? @db.Decimal(24, 8)
+  listCost Decimal? @db.Decimal(24, 8)
+  convertedCost Decimal? @db.Decimal(24, 8)
+  convertedCurrency String? @db.Char(3)
+  exchangeRate Decimal? @db.Decimal(24, 12)
+  exchangeRateAt DateTime?
+  chargeCategory String?
+  chargeClass String?
+  pricingCategory String?
+  tags Json @default("{}")
+  subAccountId String?
+  subAccountName String?
+  invoiceId String?
+  sourceMetadata Json @default("{}")
+  idempotencyKey String
+  createdAt DateTime @default(now())
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  account CloudAccount? @relation(fields: [accountId], references: [id], onDelete: SetNull)
+  @@unique([workspaceId, provider, idempotencyKey])
+  @@index([workspaceId, billingPeriodStart, billingPeriodEnd])
+  @@index([workspaceId, provider, serviceName, billingPeriodStart])
+  @@index([workspaceId, accountId, resourceId])
+  @@index([workspaceId, regionName])
+}
+
+model CloudResource {
+  id String @id @default(uuid()) @db.Uuid
+  workspaceId String @db.Uuid
+  accountId String? @db.Uuid
+  provider String
+  resourceId String
+  resourceName String?
+  service String?
+  resourceType String?
+  region String?
+  availabilityZone String?
+  environment String?
+  owner String?
+  department String?
+  tags Json @default("{}")
+  status String?
+  createdAtProvider DateTime?
+  lastObservedAt DateTime @default(now())
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  account CloudAccount? @relation(fields: [accountId], references: [id], onDelete: SetNull)
+  @@unique([workspaceId, provider, resourceId])
+  @@index([workspaceId, service, region])
+  @@index([workspaceId, lastObservedAt])
+}
+
+model Budget {
+  id String @id @default(uuid()) @db.Uuid
+  workspaceId String @db.Uuid
+  name String
+  amount Decimal @db.Decimal(20, 4)
+  currency String @db.Char(3)
+  period String
+  startsAt DateTime @db.Date
+  endsAt DateTime? @db.Date
+  filters Json @default("{}")
+  thresholds Json @default("[50,80,90,100]")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  @@index([workspaceId, startsAt])
+}
+
+model AuditLog {
+  id String @id @default(uuid()) @db.Uuid
+  workspaceId String @db.Uuid
+  actorId String?
+  action String
+  entityType String
+  entityId String?
+  details Json @default("{}")
+  createdAt DateTime @default(now())
+  @@index([workspaceId, createdAt])
+}
+
+model LegacyRecord {
+  id String @id @default(uuid()) @db.Uuid
+  workspaceId String @db.Uuid
+  sourceCollection String
+  sourceId String
+  payload Json
+  migratedAt DateTime @default(now())
+  @@unique([workspaceId, sourceCollection, sourceId])
+  @@index([workspaceId, sourceCollection])
+}

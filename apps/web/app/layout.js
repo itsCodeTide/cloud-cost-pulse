@@ -7,8 +7,8 @@ import { ThemeProvider } from '@/components/theme-provider'
 const inter = Inter({ subsets: ['latin'] })
 
 export const metadata = {
-  title: 'Cloud-Cost-Pulse — Azure Cost Analytics',
-  description: 'Smart Azure Cloud Cost Monitoring & Analytics Dashboard',
+  title: 'Cloud Cost Pulse | FinOps Intelligence',
+  description: 'Cloud cost visibility, analysis, and optimization across providers.',
 }
 
 export default function RootLayout({ children }) {
@@ -33,6 +33,3 @@ export default function RootLayout({ children }) {
   )
 }
 
-export const config = {
-  output: 'standalone',
-};
